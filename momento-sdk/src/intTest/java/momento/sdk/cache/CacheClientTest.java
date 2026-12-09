@@ -109,18 +109,18 @@ final class CacheClientTest extends BaseCacheTestClass {
     try {
       CacheCreateResponse response = cacheClient.createCache(cacheToFlush).join();
       assertThat(response).isInstanceOf(CacheCreateResponse.Success.class);
-      assertThat(cacheClient.set(cacheName, key, value, ttl1Hour))
+      assertThat(cacheClient.set(cacheToFlush, key, value, ttl1Hour))
           .succeedsWithin(FIVE_SECONDS)
           .asInstanceOf(InstanceOfAssertFactories.type(SetResponse.Success.class))
           .satisfies(success -> assertThat(success.value()).isEqualTo(value));
 
       // Execute Flush
-      assertThat(cacheClient.flushCache(cacheName))
+      assertThat(cacheClient.flushCache(cacheToFlush))
           .succeedsWithin(FIVE_SECONDS)
           .isInstanceOf(CacheFlushResponse.Success.class);
 
       // Verify that previously set key is now a MISS
-      assertThat(cacheClient.get(cacheName, key))
+      assertThat(cacheClient.get(cacheToFlush, key))
           .succeedsWithin(FIVE_SECONDS)
           .isInstanceOf(GetResponse.Miss.class);
     } finally {
