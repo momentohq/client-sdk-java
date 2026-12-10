@@ -119,18 +119,18 @@ final class CacheTestApiKeyV2 extends BaseCacheTestClass {
     try {
       CacheCreateResponse response = cacheClientApiKeyV2.createCache(cacheToFlush).join();
       assertThat(response).isInstanceOf(CacheCreateResponse.Success.class);
-      assertThat(cacheClientApiKeyV2.set(cacheName, key, value, ttl1Hour))
+      assertThat(cacheClientApiKeyV2.set(cacheToFlush, key, value, ttl1Hour))
           .succeedsWithin(FIVE_SECONDS)
           .asInstanceOf(InstanceOfAssertFactories.type(SetResponse.Success.class))
           .satisfies(success -> assertThat(success.value()).isEqualTo(value));
 
       // Execute Flush
-      assertThat(cacheClientApiKeyV2.flushCache(cacheName))
+      assertThat(cacheClientApiKeyV2.flushCache(cacheToFlush))
           .succeedsWithin(FIVE_SECONDS)
           .isInstanceOf(CacheFlushResponse.Success.class);
 
       // Verify that previously set key is now a MISS
-      assertThat(cacheClientApiKeyV2.get(cacheName, key))
+      assertThat(cacheClientApiKeyV2.get(cacheToFlush, key))
           .succeedsWithin(FIVE_SECONDS)
           .isInstanceOf(GetResponse.Miss.class);
     } finally {

@@ -22,12 +22,21 @@ import javax.annotation.Nullable;
  */
 public class RetryingClientCall<ReqT, RespT> extends ClientCall<ReqT, RespT> {
 
+  // The caller (grpc's ClientCalls) drives start/request/sendMessage/halfClose on its own thread,
+  // while retry() runs on the retry executor. If an attempt fails fast, a retry can begin before
+  // the caller has finished, so every access to the call state is guarded by this lock, and
+  // retry() replays only the steps the caller has already taken. Steps the caller takes later go
+  // to the new delegate directly, so each attempt sees each step exactly once.
+  private final Object lock = new Object();
+
   private ClientCall<ReqT, RespT> delegate;
   private Listener<RespT> responseListener;
   private Metadata headers;
   private ReqT message;
   private int numMessages;
   private boolean compressionEnabled;
+  private boolean compressionSet;
+  private boolean halfClosed;
 
   /**
    * Constructs a new instance of {@code RetryingClientCall} with the provided delegate.
@@ -43,43 +52,59 @@ public class RetryingClientCall<ReqT, RespT> extends ClientCall<ReqT, RespT> {
   public void start(Listener<RespT> responseListener, Metadata headers) {
     Preconditions.checkNotNull(responseListener, "responseListener cannot be null");
     Preconditions.checkNotNull(headers, "Headers cannot be null");
-    this.responseListener = responseListener;
-    this.headers = headers;
-    this.delegate.start(responseListener, headers);
+    synchronized (lock) {
+      this.responseListener = responseListener;
+      this.headers = headers;
+      this.delegate.start(responseListener, headers);
+    }
   }
 
   @Override
   public void request(int numMessages) {
-    this.numMessages = numMessages;
-    this.delegate.request(numMessages);
+    synchronized (lock) {
+      this.numMessages += numMessages;
+      this.delegate.request(numMessages);
+    }
   }
 
   @Override
   public void cancel(@Nullable String message, @Nullable Throwable cause) {
-    this.delegate.cancel(message, cause);
+    synchronized (lock) {
+      this.delegate.cancel(message, cause);
+    }
   }
 
   @Override
   public void halfClose() {
-    this.delegate.halfClose();
+    synchronized (lock) {
+      this.halfClosed = true;
+      this.delegate.halfClose();
+    }
   }
 
   @Override
   public void setMessageCompression(boolean enabled) {
-    this.compressionEnabled = enabled;
-    this.delegate.setMessageCompression(enabled);
+    synchronized (lock) {
+      this.compressionEnabled = enabled;
+      this.compressionSet = true;
+      this.delegate.setMessageCompression(enabled);
+    }
   }
 
   @Override
   public void sendMessage(ReqT message) {
-    Preconditions.checkState(this.message == null, "Expecting only one message to be sent");
-    this.message = message;
-    this.delegate.sendMessage(message);
+    synchronized (lock) {
+      Preconditions.checkState(this.message == null, "Expecting only one message to be sent");
+      this.message = message;
+      this.delegate.sendMessage(message);
+    }
   }
 
   @Override
   public boolean isReady() {
-    return delegate.isReady();
+    synchronized (lock) {
+      return delegate.isReady();
+    }
   }
 
   /**
@@ -87,19 +112,32 @@ public class RetryingClientCall<ReqT, RespT> extends ClientCall<ReqT, RespT> {
    * original request. It is responsible for scheduling a retry attempt with the same request
    * details as the original call.
    *
+   * <p>Only the steps the caller has already taken are replayed on the new delegate. If the caller
+   * has not yet sent its message or half-closed, it will do so on the new delegate itself.
+   *
    * @param delegate The new {@link ClientCall} instance to be used for the retry attempt.
    */
   public void retry(ClientCall<ReqT, RespT> delegate) {
-    this.delegate = delegate;
-    try {
-      this.delegate.start(responseListener, headers);
-      this.delegate.setMessageCompression(compressionEnabled);
-      this.delegate.request(numMessages);
-      this.delegate.sendMessage(message);
-      this.delegate.halfClose();
-    } catch (Throwable t) {
-      // we try to cancel the request on any errors
-      this.delegate.cancel(t.getMessage(), t);
+    synchronized (lock) {
+      this.delegate = delegate;
+      try {
+        this.delegate.start(responseListener, headers);
+        if (compressionSet) {
+          this.delegate.setMessageCompression(compressionEnabled);
+        }
+        if (numMessages > 0) {
+          this.delegate.request(numMessages);
+        }
+        if (message != null) {
+          this.delegate.sendMessage(message);
+        }
+        if (halfClosed) {
+          this.delegate.halfClose();
+        }
+      } catch (Throwable t) {
+        // we try to cancel the request on any errors
+        this.delegate.cancel(t.getMessage(), t);
+      }
     }
   }
 }
